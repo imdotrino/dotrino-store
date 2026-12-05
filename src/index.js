@@ -37,6 +37,7 @@ export class Store {
     // bóveda por detrás (ver `vault-sync.js`). Se lee y se escribe siempre en el navegador.
     this._identity = options.identity || null
     this._maxPerThread = options.maxPerThread ?? null
+    this._vaultRecent = options.vaultRecent ?? null
     // Prefijos de los hilos de la app que se adoptan del espacio común al atarse a un perfil.
     this._adoptCommon = Array.isArray(options.adoptCommon) ? [...options.adoptCommon] : []
     this._vaultSync = null
@@ -60,6 +61,7 @@ export class Store {
     if (singleton) {
       await singleton.ready()
       if (options.maxPerThread != null) await singleton.setMaxPerThread(options.maxPerThread)
+      if (options.vaultRecent != null) singleton._vaultRecent = options.vaultRecent
       if (Array.isArray(options.adoptCommon)) {
         const nuevos = options.adoptCommon.filter((x) => !singleton._adoptCommon.includes(x))
         singleton._adoptCommon.push(...nuevos)
@@ -277,7 +279,12 @@ export class Store {
       this._vaultSync = new VaultSync({
         call: (method, params) => this._call(method, params),
         identity: this._identity,
-        emit: (status, extra) => this._emit('vault', { ...status, changed: extra?.changed || [] })
+        emit: (status, extra) => this._emit('vault', { ...status, changed: extra?.changed || [] }),
+        recent: (key) => {
+          const r = this._vaultRecent
+          const n = typeof r === 'function' ? r(key) : r
+          return Number.isInteger(n) && n >= 0 ? n : null
+        }
       })
     }
     this._vaultSync.start()
@@ -301,6 +308,20 @@ export class Store {
    * Ponerse al día con la bóveda ahora (el «Sincronizar» de una app). Lanza con el código
    * del error si no se pudo; sin bóveda emparejada lanza `vault-off`.
    */
+  /**
+   * BAJAR LO MÁS VIEJO, A PEDIDO (con `vaultRecent`, la sincronización solo trae lo más nuevo de
+   * cada hilo): las `limit` entradas siguientes, hacia atrás desde la más vieja que hay en este
+   * aparato. Es el «cargar mensajes anteriores» al hacer scroll arriba. Devuelve cuántas bajó
+   * y si en la bóveda quedan más viejas. Lanza `vault-off` sin bóveda.
+   * @param {string} threadKey
+   * @param {number} [limit]
+   * @returns {Promise<{ loaded: number, more: boolean }>}
+   */
+  async vaultLoadOlder (threadKey, limit = 200) {
+    if (!this._vaultSync) throw codeError('vault-off', 'the store was opened without an identity')
+    return this._vaultSync.loadOlder(threadKey, limit)
+  }
+
   async vaultSync () {
     if (!this._vaultSync) throw codeError('vault-off', 'the store was opened without an identity')
     // Sincronizar a mano DESPIERTA a la bóveda si duerme (la Nube): lo pidió el usuario.

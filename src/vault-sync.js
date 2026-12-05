@@ -79,7 +79,7 @@ const nonEmpty = (obj) => Object.keys(obj).length > 0
  * `max`: el tope por hilo del navegador. Si el hilo ya está lleno, no se baja lo que el
  * recorte tiraría en cuanto llegara (volvería a faltar y se bajaría otra vez, siempre).
  */
-export function planThread (local, remote, max) {
+export function planThread (local, remote, max, recent = null) {
   const L = local || { items: [], tombs: [] }
   const R = remote || { items: [], tombs: [] }
   const lItems = new Map(L.items.map(([id, ts]) => [String(id), ts]))
@@ -105,11 +105,15 @@ export function planThread (local, remote, max) {
   const full = lItems.size >= max
   let oldest = Infinity
   if (full) for (const ts of lItems.values()) if (ts < oldest) oldest = ts
+  // Con `recent`, de lo que falta solo se baja lo que está entre las `recent` más nuevas de la
+  // bóveda; lo más viejo, a pedido (`loadOlder`). Lo que ya está aquí sí se pone al día.
+  const window = recent == null ? null
+    : new Set([...rItems].sort((a, b) => b[1] - a[1]).slice(0, recent).map(([id]) => id))
   for (const [id, ts] of rItems) {
     const lt = lTombs.get(id)
     if (lt !== undefined && ts <= lt) continue
     const l = lItems.get(id)
-    if (l !== undefined ? ts > l : !(full && ts < oldest)) plan.pullIds.push(id)
+    if (l !== undefined ? ts > l : !(full && ts < oldest) && (!window || window.has(id))) plan.pullIds.push(id)
   }
   return plan
 }
@@ -129,27 +133,52 @@ export function batches (threads = {}, tombs = {}, maxBytes = PUSH_BYTES) {
     bytes += size
   }
   for (const [k, list] of Object.entries(tombs)) for (const row of list) add('tombs', k, row)
-  for (const [k, list] of Object.entries(threads)) for (const e of list) add('threads', k, e)
+  // Lo más nuevo sube primero: si la subida se corta, lo reciente ya está a salvo.
+  const rows = []
+  for (const [k, list] of Object.entries(threads)) for (const e of list) rows.push([k, e])
+  rows.sort((a, b) => (Number(b[1]?.ts) || 0) - (Number(a[1]?.ts) || 0))
+  for (const [k, e] of rows) add('threads', k, e)
   return { batches: out, tooLarge }
 }
 
-/** Parte `{ threadKey: ids }` en pedidos de `maxBytes` de ids como mucho. */
-function chunkRefs (refs, maxBytes) {
+/**
+ * Parte una lista de `[threadKey, id]` en pedidos `{ threadKey: ids }` de `maxBytes` de ids como
+ * mucho, SIN CAMBIAR SU ORDEN: quien la arma decide qué va primero.
+ * @param {Array<[string, string]>} rows
+ */
+export function chunkRefs (rows, maxBytes) {
   const out = []
   /** @type {Record<string, string[]> | null} */
   let cur = null
   let bytes = 0
-  for (const [k, ids] of Object.entries(refs)) {
-    for (const id of ids) {
-      const size = byteLength(id) + 4
-      if (!cur || bytes + size > maxBytes) { cur = {}; out.push(cur); bytes = 0 }
-      let list = cur[k]
-      if (!list) { list = cur[k] = []; bytes += byteLength(k) }
-      list.push(id)
-      bytes += size
-    }
+  for (const [k, id] of rows) {
+    const size = byteLength(id) + 4
+    if (!cur || bytes + size > maxBytes) { cur = {}; out.push(cur); bytes = 0 }
+    let list = cur[k]
+    if (!list) { list = cur[k] = []; bytes += byteLength(k) }
+    list.push(id)
+    bytes += size
   }
   return out
+}
+
+/**
+ * LO MÁS NUEVO PRIMERO (dueño, 2026-12-05: un perfil viejo se quedó «sincronizando» con la
+ * bóveda; «debería hacerse de forma lazy desde el más nuevo al más viejo»). Las entradas que
+ * faltan, de todos los hilos juntos, ordenadas de la más reciente a la más vieja.
+ * @param {Record<string, string[]>} refs  ids por hilo
+ * @param {Record<string, { items: Array<[string, number]> }>} indexes  de donde sale el ts de cada id
+ * @returns {Array<[string, string]>}
+ */
+export function newestFirst (refs, indexes) {
+  /** @type {Array<{ k: string, id: string, ts: number }>} */
+  const rows = []
+  for (const [k, ids] of Object.entries(refs)) {
+    const ts = new Map((indexes[k]?.items || []).map(([id, t]) => [String(id), Number(t) || 0]))
+    for (const id of ids) rows.push({ k, id: String(id), ts: ts.get(String(id)) ?? 0 })
+  }
+  rows.sort((a, b) => b.ts - a.ts)
+  return rows.map((r) => /** @type {[string, string]} */ ([r.k, r.id]))
 }
 
 export class VaultSync {
@@ -157,13 +186,15 @@ export class VaultSync {
    * @param {{
    *   call: (method: string, params?: object) => Promise<any>,
    *   identity: any,
-   *   emit: (status: object, extra?: object) => void
+   *   emit: (status: object, extra?: object) => void,
+   *   recent?: (threadKey: string) => number | null
    * }} o  `call` pide a la página del almacén; `identity` es @dotrino/identity (vaultStatus, vaultStore)
    */
-  constructor ({ call, identity, emit }) {
+  constructor ({ call, identity, emit, recent = () => null }) {
     this._call = call
     this._identity = identity
     this._emit = emit
+    this._recent = recent
     this._status = { state: 'off', reason: 'starting', error: null, lastSyncAt: null, pending: 0, tooLarge: [] }
     this._dirty = emptyDirty()
     this._marks = new Map()
@@ -311,6 +342,54 @@ export class VaultSync {
     return this._queue.then(() => this.status)
   }
 
+  /**
+   * Las `limit` entradas siguientes más viejas de un hilo, desde la bóveda: las que faltan aquí y
+   * son anteriores a la más vieja de este aparato, de la más nueva a la más vieja. Va en la
+   * misma cola que la sincronización. Lanza si la bóveda no contesta (el error es el suyo).
+   * @param {string} key
+   * @param {number} limit
+   * @returns {Promise<{ loaded: number, more: boolean }>}
+   */
+  loadOlder (key, limit) {
+    if (!this._started) return Promise.reject(codeError('vault-off', `the vault backup is off (${this._status.reason})`))
+    const job = this._queue.then(async () => {
+      // Lo pidió quien usa la app (scroll arriba): si la bóveda duerme, se la despierta.
+      this._wake = true
+      const local = (await this._call('getThreadIndexes', { keys: [key] })).indexes?.[key] || { items: [], tombs: [] }
+      const have = new Set(local.items.map(([id]) => String(id)))
+      const gone = new Set(local.tombs.map(([id]) => String(id)))
+      let oldest = Infinity
+      for (const [, ts] of local.items) if (ts < oldest) oldest = ts
+      /** @type {Array<[string, number]>} */
+      const rows = []
+      let cursor = null
+      do {
+        const page = await this._vault('getThreadIndexes', { keys: [key], cursor })
+        for (const row of page.indexes?.[key]?.items || []) rows.push(row)
+        cursor = page.next
+      } while (cursor)
+      const older = rows
+        .filter(([id, ts]) => !have.has(String(id)) && !gone.has(String(id)) && ts < oldest)
+        .sort((a, b) => b[1] - a[1])
+      const take = older.slice(0, Math.max(0, limit))
+      let loaded = 0
+      for (const chunk of chunkRefs(take.map(([id]) => [key, String(id)]), REF_BYTES)) {
+        let refs = chunk
+        while (refs) {
+          const page = await this._vault('getEntries', { refs })
+          const r = await this._call('importThreads', { threads: page.threads, owners: page.owners, mode: 'merge' })
+          loaded += (page.threads?.[key] || []).length
+          if (r.changed.length) this._set({}, { changed: r.changed })
+          refs = page.rest
+        }
+      }
+      return { loaded, more: older.length > take.length }
+    })
+    // La cola sigue aunque esto falle: el error es de quien lo pidió.
+    this._queue = job.then(() => {}, () => {})
+    return job
+  }
+
   _queueFlush () {
     if (!this._started || this._flushQueued || this._reconcileQueued) return
     this._flushQueued = true
@@ -410,6 +489,7 @@ export class VaultSync {
     for (const [k, idx] of Object.entries(local.indexes || {})) {
       if (Object.hasOwn(floors, k)) idx.items = idx.items.filter(([, ts]) => ts > floors[k])
     }
+    /** @type {Record<string, { items: Array<[string, number]>, tombs: any[] }>} */
     const remote = {}
     let cursor = null
     do {
@@ -425,7 +505,7 @@ export class VaultSync {
     const push = { refs: {}, tombRefs: {} }
     const pull = { refs: {}, tombs: {} }
     for (const k of keys) {
-      const plan = planThread(local.indexes[k], remote[k], local.max)
+      const plan = planThread(local.indexes[k], remote[k], local.max, this._recent(k))
       if (plan.pushIds.length) push.refs[k] = plan.pushIds
       if (plan.pushTombs.length) push.tombRefs[k] = plan.pushTombs
       if (plan.pullIds.length) pull.refs[k] = plan.pullIds
@@ -444,14 +524,21 @@ export class VaultSync {
       const r = await this._call('importThreads', { threads: {}, tombs: pull.tombs, mode: 'merge' })
       for (const k of r.changed) changed.add(k)
     }
-    for (const chunk of chunkRefs(pull.refs, REF_BYTES)) {
+    // BAJAR DE LO MÁS NUEVO A LO MÁS VIEJO, Y QUE SE VEA MIENTRAS: un perfil viejo puede deber
+    // miles de entradas. Antes se bajaba hilo por hilo, en cualquier orden, y la app no se
+    // enteraba de nada hasta el final (y de nada si fallaba a mitad): parecía colgado. Ahora
+    // cada tanda avisa de lo que cambió, lo reciente llega primero, y entre tanda y tanda sube
+    // lo que se escriba mientras (si no, lo nuevo esperaría a que acabe lo viejo).
+    for (const chunk of chunkRefs(newestFirst(pull.refs, remote), REF_BYTES)) {
       let refs = chunk
       while (refs) {
         const page = await this._vault('getEntries', { refs })
         const r = await this._call('importThreads', { threads: page.threads, owners: page.owners, mode: 'merge' })
         for (const k of r.changed) changed.add(k)
+        if (r.changed.length) this._set({ state: 'syncing' }, { changed: r.changed })
         refs = page.rest
       }
+      await this._flush()
     }
 
     // Lo que siga distinto después de esto se explica por un recorte (un lado tiene más

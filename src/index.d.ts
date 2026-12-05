@@ -28,6 +28,12 @@ export interface StoreOptions {
    */
   maxPerThread?: number
   /**
+   * Cuántas entradas de cada hilo baja SOLA la sincronización con la bóveda: las N más nuevas.
+   * Lo más viejo se baja a pedido con `vaultLoadOlder` (p. ej. al hacer scroll arriba). Un número
+   * para todos los hilos, o una función por hilo; `null` o sin poner: todo.
+   */
+  vaultRecent?: number | ((threadKey: string) => number | null | undefined)
+  /**
    * Prefijos de los hilos de la app (`['wallet.']`) que se ADOPTAN del espacio común al
    * atarse a un perfil: lo que la app guardó cuando todavía conectaba sin identidad. Una vez
    * por prefijo y aparato (lo adopta el primer perfil que lo pide); el original no se borra.
@@ -106,6 +112,11 @@ export class Store {
   readonly vaultBacked: boolean
   /** Ponerse al día con la bóveda ahora. Lanza con `code` si no se pudo (`vault-off` sin bóveda). */
   vaultSync (): Promise<VaultBackupStatus>
+  /**
+   * Baja de la bóveda las `limit` entradas siguientes más viejas de un hilo (por defecto 200),
+   * hacia atrás desde la más vieja de este aparato. `more`: si quedan más. Lanza `vault-off`.
+   */
+  vaultLoadOlder (threadKey: string, limit?: number): Promise<{ loaded: number, more: boolean }>
   ready (): Promise<Store>
   destroy (): void
   ping (): Promise<{ pong: true; version: string }>

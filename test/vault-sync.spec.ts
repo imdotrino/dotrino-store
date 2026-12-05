@@ -5,7 +5,7 @@ import { test, expect, type Page } from '@playwright/test'
 
 const INVOICE_BYTES = 11_000   // lo que ocupa una factura de facturero en el almacén
 
-async function open (page: Page, opts: { maxPerThread?: number, paired?: boolean, delayMs?: number } = {}) {
+async function open (page: Page, opts: { maxPerThread?: number, paired?: boolean, delayMs?: number, vaultRecent?: number } = {}) {
   await page.goto('/test/fixtures/blank.html')
   await page.evaluate(async (o) => {
     const { Store } = await import('/src/index.js' as string)
@@ -15,7 +15,7 @@ async function open (page: Page, opts: { maxPerThread?: number, paired?: boolean
     const events: unknown[] = []
     ;(window as any).__t = { Store, vault, events }
     const started = Date.now()
-    const store = await Store.connect({ storeUrl: '/index.html', connectTimeoutMs: 8000, helloEveryMs: 100, identity: vault.identity, maxPerThread: o.maxPerThread })
+    const store = await Store.connect({ storeUrl: '/index.html', connectTimeoutMs: 8000, helloEveryMs: 100, identity: vault.identity, maxPerThread: o.maxPerThread, vaultRecent: o.vaultRecent })
     ;(window as any).__t.connectMs = Date.now() - started
     ;(window as any).__t.store = store
     store.on('vault', (e: unknown) => events.push(e))
@@ -97,6 +97,56 @@ test('un aparato nuevo baja lo que ya estaba en la bóveda, por partes, y avisa 
   expect(r.count).toBe(150)
   expect(r.changed).toEqual(expect.arrayContaining(['facturero.invoices.2026-09-15', 'facturero.settings']))
   expect(r.opens['facturero.dotrino.com']).toMatchObject({ count: 7 })
+})
+
+test('un perfil viejo baja de lo más nuevo a lo más viejo, y avisa por tandas', async ({ page }) => {
+  await open(page, { maxPerThread: 50000 })
+  const r = await page.evaluate(async ({ old, recent }) => {
+    const { store, vault, events } = (window as any).__t
+    // El hilo viejo va primero en la bóveda: antes se bajaba entero antes que el reciente.
+    vault.data.threads['app.old'] = old
+    vault.data.threads['app.recent'] = recent
+    await store.vaultSync()
+    const withChanges = events.filter((e: any) => e.changed?.length)
+    return {
+      first: withChanges[0],
+      syncingWithChanges: withChanges.filter((e: any) => e.state === 'syncing').length,
+      old: (await store.listThread('app.old')).length,
+      recent: (await store.listThread('app.recent')).length,
+    }
+  }, { old: big(300, 'o', 1), recent: big(40, 'r', 100_000) })
+  expect(r.old).toBe(300)
+  expect(r.recent).toBe(40)
+  expect(r.syncingWithChanges, 'avisa antes de terminar, tanda a tanda').toBeGreaterThan(1)
+  expect(r.first.state).toBe('syncing')
+  expect(r.first.changed, 'la primera tanda trae lo más nuevo').toContain('app.recent')
+})
+
+test('con vaultRecent baja solo lo más nuevo de cada hilo, y lo viejo a pedido', async ({ page }) => {
+  await open(page, { maxPerThread: 50000, vaultRecent: 50 })
+  const r = await page.evaluate(async (entries) => {
+    const { store, vault } = (window as any).__t
+    vault.data.threads['chat.a'] = entries
+    await store.vaultSync()
+    const ids = async () => (await store.listThread('chat.a')).map((e: any) => e.id)
+    const afterSync = await ids()
+    const first = await store.vaultLoadOlder('chat.a', 100)
+    const afterFirst = await ids()
+    const second = await store.vaultLoadOlder('chat.a', 500)
+    const all = await ids()
+    // Lo nuevo que llega a la bóveda después sí baja solo, aunque el hilo siga sin estar entero.
+    vault.data.threads['chat.a'].push({ id: 'nuevo', ts: 10_000, xml: 'x' })
+    await store.vaultSync()
+    return { afterSync, first, afterFirst: afterFirst.length, second, all: all.length, hasNew: (await ids()).includes('nuevo') }
+  }, big(300, 'm', 1))
+  expect(r.afterSync.length).toBe(50)
+  expect(r.afterSync).toContain('m299')
+  expect(r.afterSync).not.toContain('m249')
+  expect(r.first).toEqual({ loaded: 100, more: true })
+  expect(r.afterFirst).toBe(150)
+  expect(r.second).toEqual({ loaded: 150, more: false })
+  expect(r.all).toBe(300)
+  expect(r.hasNew).toBe(true)
 })
 
 test('lo escrito sube solo, sin sincronizar a mano', async ({ page }) => {

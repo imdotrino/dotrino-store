@@ -110,11 +110,22 @@ store.vault
 //     lastSyncAt, pending, tooLarge }
 store.vaultBacked          // true si está al día y sin nada pendiente
 
-store.on('vault', (s) => { if (s.state === 'synced' && s.changed.length) recargar(s.changed) })
+store.on('vault', (s) => { if (s.changed.length) recargar(s.changed) })   // también mientras 'syncing'
 await store.vaultSync()    // «Sincronizar ahora»: lanza con `code` si no se pudo
 ```
 
 `maxPerThread` va en `connect` y no después: se aplica **antes** de la primera sincronización, que si no podría recortar lo que baja.
+
+**Lo más nuevo primero, y a la vista (0.15.0).** Al ponerse al día, lo que falta baja de lo más reciente a lo más viejo, mezclando todos los hilos, y cada tanda emite `vault` con su `changed` (con `state: 'syncing'`): un perfil viejo que debe miles de entradas ya no parece colgado. Lo nuevo también sube primero, y entre tanda y tanda sube lo que se escriba mientras.
+
+**Solo lo reciente, y lo viejo a pedido (0.15.0).** Con `vaultRecent`, la sincronización baja sola únicamente las N entradas más nuevas de cada hilo; lo anterior se baja cuando la app lo pide, por ejemplo al hacer scroll arriba:
+
+```js
+const store = await Store.connect({ identity, vaultRecent: (k) => k.startsWith('file:') ? 60 : 200 })
+const { loaded, more } = await store.vaultLoadOlder('mi-hilo', 200)   // las 200 siguientes más viejas
+```
+
+Lo que ya está en el aparato se sigue poniendo al día entero; `vaultRecent` solo decide qué falta bajar.
 
 Límites que se saben:
 
