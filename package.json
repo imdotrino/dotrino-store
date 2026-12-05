@@ -44,5 +44,10 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/imdotrino/dotrino-store.git"
+  },
+  "dotrino": {
+    "site": "store",
+    "dist": "store",
+    "build": "true"
   }
 }
