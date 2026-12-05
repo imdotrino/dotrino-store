@@ -48,6 +48,9 @@
   "dotrino": {
     "site": "store",
     "dist": "store",
-    "build": "true"
+    "build": "true",
+    "release": {
+      "check": "npm ci && npm run type-check && npx playwright install --with-deps chromium && npm test && npx --yes @dotrino/roadmap@latest check"
+    }
   }
 }
