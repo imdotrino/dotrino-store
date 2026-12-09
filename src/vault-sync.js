@@ -19,12 +19,18 @@
  */
 import { byteLength } from '../store/core.js'
 
-/** Tope de una tanda de subida. Cifrada (base64, ×4/3) y con su sobre queda bajo 1 MB. */
-const PUSH_BYTES = 350_000
+/**
+ * Tope de una tanda de subida. Por el camino crece ×16/9: se cifra con la llave de contenido
+ * (base64, ×4/3) y se sella para la bóveda (otra vez base64, ×4/3). El proxio lleva como mucho
+ * 512 K caracteres por mensaje (proxy-client `RELAY_MAX_CHARS`, desde 2026-12-06), así que una
+ * tanda no pasa de 270 KB (≈ 480 K caracteres al salir). Con 350 KB las tandas grandes no
+ * salían nunca (smoke:messenger-ladder, 2026-12-09: «526416 chars: more than 768 KB…»).
+ */
+const PUSH_BYTES = 270_000
 /** Tope de la lista de ids de una petición de entradas. */
 const REF_BYTES = 150_000
-/** Una entrada sola más grande que esto no cabe por el proxio, ni sola. */
-const MAX_ENTRY_BYTES = 550_000
+/** Una entrada sola más grande que esto no cabe por el proxio, ni sola (ver `PUSH_BYTES`). */
+const MAX_ENTRY_BYTES = PUSH_BYTES
 const FLUSH_DELAY_MS = 1500
 /** Hilos de la identidad en el almacén de la bóveda: no son de ninguna app (ver `_reconcile`). */
 const IDENTITY_PREFIX = 'identity.'
