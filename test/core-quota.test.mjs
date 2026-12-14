@@ -42,3 +42,22 @@ test('dos bóvedas con lo mismo borran lo mismo', () => {
   assert.deepEqual(fx, fy)
   assert.equal(core.mergeFloors(fx, { a: 0 }), false, 'un suelo más bajo no baja el que hay')
 })
+
+test('una página cifrada cabe por el proxio, y una entrada que no cabe ni sola no frena a las demás', () => {
+  const list = [...Array.from({ length: 300 }, (_, i) => entry(`s${i}`, i + 1, 4)), entry('big', 900, 300), entry('huge', 901, 500), entry('last', 902, 1)]
+  const got = []
+  const tooLarge = []
+  let refs = { songs: list.map((e) => e.id) }
+  while (refs) {
+    const page = core.entriesPage({ songs: list }, refs, core.PAGE_BYTES)
+    const sealed = Math.ceil(core.byteLength(page) / 3) * 4
+    assert.ok(sealed < 512 * 1024, `la página cifrada cabe (${sealed})`)
+    got.push(...(page.threads.songs || []).map((e) => e.id))
+    tooLarge.push(...page.tooLarge)
+    refs = page.rest
+  }
+  assert.deepEqual(got, list.map((e) => e.id).filter((id) => id !== 'huge'))
+  assert.deepEqual(tooLarge.map((t) => `${t.threadKey}/${t.id}`), ['songs/huge'])
+  // En el mismo aparato no hay proxio: sale todo.
+  assert.equal(core.entriesPage({ songs: list }, { songs: ['huge'] }, Infinity).threads.songs.length, 1)
+})

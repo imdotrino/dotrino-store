@@ -129,7 +129,7 @@ Lo que ya está en el aparato se sigue poniendo al día entero; `vaultRecent` so
 
 Límites que se saben:
 
-- Una entrada de más de 270 KB no cabe por el proxio ni sola (al salir crece ×16/9 y el proxio lleva 512 K caracteres): no se respalda y aparece en `tooLarge`.
+- Una entrada de más de 270 KB no cabe por el proxio ni sola (al salir crece ×16/9 y el proxio lleva 512 K caracteres): no se respalda y aparece en `tooLarge`. Las demás siguen: cada entrada viaja por su cuenta, de subida y de bajada.
 - Un aparato apagado más de 180 días puede resucitar lo que se borró mientras tanto.
 - `importThreads(..., 'replace')` no deja lápidas de lo que desaparece.
 - Una reescritura con el **mismo** `ts` y otro contenido no cambia la huella: reescribir tiene que subir `ts` (`appendMessage` sin `ts` lo pone solo).

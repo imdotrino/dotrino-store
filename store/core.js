@@ -26,10 +26,19 @@ export const MAX_PER_THREAD_LIMIT = 50000
 export const TOMB_TTL_MS = 180 * 24 * 60 * 60 * 1000
 
 /**
- * Tope de bytes de una respuesta por partes. Con el cifrado de punta a punta (base64, ×4/3)
- * y el sobre del mensaje, queda holgado bajo el 1 MB que corta el proxio.
+ * Tope de bytes de una tanda, de subida o de bajada. El proxio lleva como mucho 512 K caracteres
+ * por mensaje (`RELAY_MAX_CHARS` de proxy-client) y el contenido crece ×4/3 al cifrarse con la
+ * clave de la cuenta, y otra vez ×4/3 si se vuelve a sellar: 270 KB caben siempre. Con 400 KB la
+ * bóveda rechazaba su propia respuesta («reply too big») y la sincronización entera se paraba.
  */
-export const PAGE_BYTES = 400_000
+export const PAGE_BYTES = 270_000
+
+/**
+ * CADA ENTRADA VIAJA POR SU CUENTA (dueño, 2026-12-14: «la sincronización de respaldos debería ser
+ * atómica»). Una que no cabe ni sola en una respuesta (cifrada pasaría de 512 K) se aparta en
+ * `tooLarge` y las demás siguen: una entrada grande no puede dejar a todas sin sincronizar.
+ */
+export const ENTRY_MAX_BYTES = 380_000
 
 /**
  * TOPE DEL RESPALDO EN UNA BÓVEDA, por cuenta (dueño, 2026-10-28). Al pasarlo se borra lo más
@@ -343,11 +352,13 @@ export function indexPage (threads, tombs, keys, cursor, maxBytes) {
 
 /**
  * Entradas pedidas por id: `refs` { [threadKey]: [id, ...] }. Lo que no cabe en `maxBytes`
- * vuelve en `rest` para pedirlo después; lo que no existe no vuelve.
+ * vuelve en `rest` para pedirlo después; lo que no existe no vuelve. Una entrada más grande que
+ * la página va sola, y la que no cabe ni sola (`ENTRY_MAX_BYTES`) se nombra en `tooLarge`.
  */
 export function entriesPage (threads, refs, maxBytes) {
   const out = {}
   const rest = {}
+  const tooLarge = []
   let bytes = 0
   let count = 0
   let full = false
@@ -360,13 +371,14 @@ export function entriesPage (threads, refs, maxBytes) {
       const e = byId.get(String(ids[i]))
       if (!e) continue
       const size = byteLength(e)
+      if (size > maxBytes && size > ENTRY_MAX_BYTES) { tooLarge.push({ threadKey: k, id: idOf(e), bytes: size }); continue }
       if (count > 0 && bytes + size > maxBytes) { rest[k] = ids.slice(i); full = true; break }
       ;(has(out, k) ? out[k] : (out[k] = [])).push(e)
       bytes += size
       count++
     }
   }
-  return { threads: out, rest: Object.keys(rest).length ? rest : null }
+  return { threads: out, rest: Object.keys(rest).length ? rest : null, tooLarge }
 }
 
 /** Lápidas de los ids pedidos (`refs`) y todas las de los hilos `keys`, como filas [id, ts, at]. */

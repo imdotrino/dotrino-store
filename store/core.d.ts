@@ -9,6 +9,7 @@ export type IndexRow = [string | number, number] | [string, number, number]
 export const MAX_PER_THREAD_LIMIT: number
 export const TOMB_TTL_MS: number
 export const PAGE_BYTES: number
+export const ENTRY_MAX_BYTES: number
 export function byteLength (value: unknown): number
 export function validKey (key: unknown): boolean
 export function threadDigest (entries: Entry[]): Promise<string>
@@ -34,6 +35,6 @@ export function writeEntry (threads: Threads, tombs: Tombs, k: string, entry: En
 export function removeEntry (threads: Threads, tombs: Tombs, k: string, id: string | number, now: number): number
 export function removeWholeThread (threads: Threads, tombs: Tombs, k: string, now: number): number
 export function indexPage (threads: Threads, tombs: Tombs, keys: string[], cursor: { k: number; o: number } | null, maxBytes: number): { indexes: Record<string, { items: IndexRow[]; tombs: IndexRow[] }>; next: { k: number; o: number } | null }
-export function entriesPage (threads: Threads, refs: Record<string, (string | number)[]>, maxBytes: number): { threads: Threads; rest: Record<string, (string | number)[]> | null }
+export function entriesPage (threads: Threads, refs: Record<string, (string | number)[]>, maxBytes: number): { threads: Threads; rest: Record<string, (string | number)[]> | null; tooLarge: { threadKey: string; id: string; bytes: number }[] }
 export function pickTombs (tombs: Tombs, refs?: Record<string, (string | number)[]>, keys?: string[]): Record<string, [string, number, number][]>
 export function mergeOpens (opens: Record<string, { count: number; ts: number }>, incoming: Record<string, { count: number; ts: number }>): boolean

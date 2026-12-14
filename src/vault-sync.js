@@ -17,16 +17,13 @@
  * Nada de lo que viaja va en claro: `identity.vaultStore` lo cifra con la clave de contenido
  * del perfil, y sin esa clave falla (`no-content-key`) en vez de mandarlo a la vista.
  */
-import { byteLength } from '../store/core.js'
+import { byteLength, PAGE_BYTES } from '../store/core.js'
 
 /**
- * Tope de una tanda de subida. Por el camino crece ×16/9: se cifra con la llave de contenido
- * (base64, ×4/3) y se sella para la bóveda (otra vez base64, ×4/3). El proxio lleva como mucho
- * 512 K caracteres por mensaje (proxy-client `RELAY_MAX_CHARS`, desde 2026-12-06), así que una
- * tanda no pasa de 270 KB (≈ 480 K caracteres al salir). Con 350 KB las tandas grandes no
- * salían nunca (smoke:messenger-ladder, 2026-12-09: «526416 chars: more than 768 KB…»).
+ * Tope de una tanda, de subida y de bajada. Al bajar se lo decimos a la bóveda (`maxBytes`): una
+ * que todavía arma páginas de 400 KB rechazaba su propia respuesta («reply too big»).
  */
-const PUSH_BYTES = 270_000
+const PUSH_BYTES = PAGE_BYTES
 /** Tope de la lista de ids de una petición de entradas. */
 const REF_BYTES = 150_000
 /** Una entrada sola más grande que esto no cabe por el proxio, ni sola (ver `PUSH_BYTES`). */
@@ -370,7 +367,7 @@ export class VaultSync {
       const rows = []
       let cursor = null
       do {
-        const page = await this._vault('getThreadIndexes', { keys: [key], cursor })
+        const page = await this._vault('getThreadIndexes', { keys: [key], cursor, maxBytes: PAGE_BYTES })
         for (const row of page.indexes?.[key]?.items || []) rows.push(row)
         cursor = page.next
       } while (cursor)
@@ -382,7 +379,7 @@ export class VaultSync {
       for (const chunk of chunkRefs(take.map(([id]) => [key, String(id)]), REF_BYTES)) {
         let refs = chunk
         while (refs) {
-          const page = await this._vault('getEntries', { refs })
+          const page = await this._pull(refs)
           const r = await this._call('importThreads', { threads: page.threads, owners: page.owners, mode: 'merge' })
           loaded += (page.threads?.[key] || []).length
           if (r.changed.length) this._set({}, { changed: r.changed })
@@ -434,6 +431,16 @@ export class VaultSync {
       if (e?.code === 'store-unknown-method') throw codeError('vault-outdated', `the vault does not know "${method}": it has to be updated`)
       throw e
     }
+  }
+
+  /**
+   * Una tanda de entradas de la bóveda. La que no cabe ni sola se anota en `tooLarge` y se sigue:
+   * cada entrada va por su cuenta.
+   */
+  async _pull (refs) {
+    const page = await this._vault('getEntries', { refs, maxBytes: PAGE_BYTES })
+    if (page.tooLarge?.length) this._set({ tooLarge: [...this._status.tooLarge, ...page.tooLarge] })
+    return page
   }
 
   async _push (threads, tombs, mode, owners = {}) {
@@ -499,7 +506,7 @@ export class VaultSync {
     const remote = {}
     let cursor = null
     do {
-      const page = await this._vault('getThreadIndexes', { keys, cursor })
+      const page = await this._vault('getThreadIndexes', { keys, cursor, maxBytes: PAGE_BYTES })
       for (const [k, idx] of Object.entries(page.indexes)) {
         if (!remote[k]) remote[k] = { items: [], tombs: [] }
         for (const row of idx.items) remote[k].items.push(row)
@@ -538,7 +545,7 @@ export class VaultSync {
     for (const chunk of chunkRefs(newestFirst(pull.refs, remote), REF_BYTES)) {
       let refs = chunk
       while (refs) {
-        const page = await this._vault('getEntries', { refs })
+        const page = await this._pull(refs)
         const r = await this._call('importThreads', { threads: page.threads, owners: page.owners, mode: 'merge' })
         for (const k of r.changed) changed.add(k)
         if (r.changed.length) this._set({ state: 'syncing' }, { changed: r.changed })
